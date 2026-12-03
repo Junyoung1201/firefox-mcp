@@ -4,8 +4,10 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  getDialogInfoTool,
   acceptDialogTool,
   dismissDialogTool,
+  waitForTool,
   navigateHistoryTool,
   setViewportSizeTool,
 } from '../../../src/tools/utilities.js';
@@ -13,8 +15,10 @@ import {
 describe('Utilities Tools', () => {
   describe('Tool Definitions', () => {
     it('should have correct tool names', () => {
+      expect(getDialogInfoTool.name).toBe('get_dialog_info');
       expect(acceptDialogTool.name).toBe('accept_dialog');
       expect(dismissDialogTool.name).toBe('dismiss_dialog');
+      expect(waitForTool.name).toBe('wait_for');
       expect(navigateHistoryTool.name).toBe('navigate_history');
       expect(setViewportSizeTool.name).toBe('set_viewport_size');
     });
@@ -57,6 +61,16 @@ describe('Utilities Tools', () => {
       expect(properties?.height).toBeDefined();
       expect(required).toContain('width');
       expect(required).toContain('height');
+    });
+
+    it('waitForTool should expose selector, text, url, state, and timeout', () => {
+      const { properties } = waitForTool.inputSchema;
+      expect(properties).toBeDefined();
+      expect(properties?.selector).toBeDefined();
+      expect(properties?.text).toBeDefined();
+      expect(properties?.url).toBeDefined();
+      expect(properties?.state?.enum).toEqual(['visible', 'attached', 'hidden']);
+      expect(properties?.timeout).toBeDefined();
     });
   });
 });

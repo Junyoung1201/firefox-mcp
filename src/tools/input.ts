@@ -11,7 +11,8 @@ import type { McpToolResponse } from '../types/common.js';
 // Tool definitions
 export const clickByUidTool = {
   name: 'click_by_uid',
-  description: 'Click element by UID. Set dblClick for double-click.',
+  description:
+    'Click element by UID. Set dblClick for double-click or button for middle/right click.',
   annotations: {
     readOnlyHint: false,
   },
@@ -25,6 +26,108 @@ export const clickByUidTool = {
       dblClick: {
         type: 'boolean',
         description: 'Double-click (default: false)',
+      },
+      button: {
+        type: 'string',
+        enum: ['left', 'middle', 'right'],
+        description: 'Mouse button to click: left (default), middle, or right',
+      },
+    },
+    required: ['uid'],
+  },
+} satisfies ToolDefinition;
+
+export const clickAtTool = {
+  name: 'click_at',
+  description:
+    'Click at viewport coordinates (x, y) in CSS pixels. Useful for canvas, maps, or custom widgets without DOM UIDs.',
+  annotations: {
+    readOnlyHint: false,
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      x: {
+        type: 'number',
+        description: 'Viewport X coordinate in CSS pixels',
+      },
+      y: {
+        type: 'number',
+        description: 'Viewport Y coordinate in CSS pixels',
+      },
+      button: {
+        type: 'string',
+        enum: ['left', 'middle', 'right'],
+        description: 'Mouse button to click: left (default), middle, or right',
+      },
+      dblClick: {
+        type: 'boolean',
+        description: 'Double-click (default: false)',
+      },
+    },
+    required: ['x', 'y'],
+  },
+} satisfies ToolDefinition;
+
+export const scrollTool = {
+  name: 'scroll',
+  description:
+    'Scroll the page or a specific element with mouse wheel deltas (positive deltaY scrolls down, negative scrolls up).',
+  annotations: {
+    readOnlyHint: false,
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      deltaY: {
+        type: 'number',
+        description: 'Vertical scroll delta in pixels (positive = down, negative = up)',
+      },
+      deltaX: {
+        type: 'number',
+        description: 'Horizontal scroll delta in pixels (positive = right, negative = left)',
+      },
+      uid: {
+        type: 'string',
+        description: 'Optional element UID to scroll over (defaults to viewport center)',
+      },
+      x: {
+        type: 'number',
+        description: 'Optional viewport X coordinate for wheel origin when uid is omitted',
+      },
+      y: {
+        type: 'number',
+        description: 'Optional viewport Y coordinate for wheel origin when uid is omitted',
+      },
+    },
+  },
+} satisfies ToolDefinition;
+
+export const selectOptionByUidTool = {
+  name: 'select_option_by_uid',
+  description:
+    'Select an option in a <select> dropdown by UID using value, visible label, or 0-based index, and dispatch input/change events.',
+  annotations: {
+    readOnlyHint: false,
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      uid: {
+        type: 'string',
+        description: '<select> element UID from snapshot',
+      },
+      value: {
+        type: 'string',
+        description: 'Option value attribute to select',
+      },
+      label: {
+        type: 'string',
+        description: 'Visible option label/text to select',
+      },
+      index: {
+        type: 'number',
+        description: '0-based index of the option to select',
       },
     },
     required: ['uid'],
@@ -205,18 +308,179 @@ export const typeTextTool = {
 export const handleClickByUid = defineToolHandler(async function handleClickByUid(
   args: unknown
 ): Promise<McpToolResponse> {
-  const { uid, dblClick } = args as { uid: string; dblClick?: boolean };
+  const { uid, dblClick, button } = args as {
+    uid: string;
+    dblClick?: boolean;
+    button?: 'left' | 'middle' | 'right';
+  };
 
   if (!uid || typeof uid !== 'string') {
     throw new Error('uid parameter is required and must be a string');
+  }
+
+  if (button !== undefined && !['left', 'middle', 'right'].includes(button)) {
+    throw new Error('button parameter must be "left", "middle", or "right"');
   }
 
   const { getFirefox } = await import('../index.js');
   const firefox = await getFirefox();
 
   try {
+    if (button && button !== 'left') {
+      await firefox.clickByUid(uid, dblClick, button);
+      return successResponse(`${button}-${dblClick ? 'dblclick' : 'click'} ${uid}`);
+    }
     await firefox.clickByUid(uid, dblClick);
     return successResponse(`${dblClick ? 'dblclick' : 'click'} ${uid}`);
+  } catch (error) {
+    throw handleUidError(error as Error, uid);
+  }
+});
+
+export const handleClickAt = defineToolHandler(async function handleClickAt(
+  args: unknown
+): Promise<McpToolResponse> {
+  const { x, y, button, dblClick } = (args ?? {}) as {
+    x: number;
+    y: number;
+    button?: 'left' | 'middle' | 'right';
+    dblClick?: boolean;
+  };
+
+  if (typeof x !== 'number' || !Number.isFinite(x)) {
+    throw new Error('x parameter is required and must be a finite number');
+  }
+
+  if (typeof y !== 'number' || !Number.isFinite(y)) {
+    throw new Error('y parameter is required and must be a finite number');
+  }
+
+  if (button !== undefined && !['left', 'middle', 'right'].includes(button)) {
+    throw new Error('button parameter must be "left", "middle", or "right"');
+  }
+
+  const { getFirefox } = await import('../index.js');
+  const firefox = await getFirefox();
+
+  await firefox.clickAt(x, y, {
+    ...(button !== undefined ? { button } : {}),
+    ...(dblClick !== undefined ? { dblClick } : {}),
+  });
+  const prefix = button && button !== 'left' ? `${button}-` : '';
+  return successResponse(`${prefix}${dblClick ? 'dblclick' : 'click'} at (${x}, ${y})`);
+});
+
+export const handleScroll = defineToolHandler(async function handleScroll(
+  args: unknown
+): Promise<McpToolResponse> {
+  const {
+    deltaX = 0,
+    deltaY = 0,
+    uid,
+    x,
+    y,
+  } = (args ?? {}) as {
+    deltaX?: number;
+    deltaY?: number;
+    uid?: string;
+    x?: number;
+    y?: number;
+  };
+
+  if (typeof deltaX !== 'number' || !Number.isFinite(deltaX)) {
+    throw new Error('deltaX parameter must be a finite number');
+  }
+
+  if (typeof deltaY !== 'number' || !Number.isFinite(deltaY)) {
+    throw new Error('deltaY parameter must be a finite number');
+  }
+
+  if (deltaX === 0 && deltaY === 0) {
+    throw new Error('At least one of deltaX or deltaY must be non-zero');
+  }
+
+  if (uid !== undefined && (!uid || typeof uid !== 'string')) {
+    throw new Error('uid parameter must be a non-empty string');
+  }
+
+  if ((x !== undefined) !== (y !== undefined)) {
+    throw new Error('x and y coordinates must both be provided together');
+  }
+
+  if (x !== undefined && (typeof x !== 'number' || !Number.isFinite(x))) {
+    throw new Error('x parameter must be a finite number');
+  }
+
+  if (y !== undefined && (typeof y !== 'number' || !Number.isFinite(y))) {
+    throw new Error('y parameter must be a finite number');
+  }
+
+  const { getFirefox } = await import('../index.js');
+  const firefox = await getFirefox();
+
+  try {
+    await firefox.scroll({
+      deltaX,
+      deltaY,
+      ...(uid !== undefined ? { uid } : {}),
+      ...(x !== undefined && y !== undefined ? { x, y } : {}),
+    });
+    const target = uid ? ` on ${uid}` : x !== undefined ? ` at (${x}, ${y})` : '';
+    return successResponse(`scroll (${deltaX}, ${deltaY})${target}`);
+  } catch (error) {
+    if (uid) {
+      throw handleUidError(error as Error, uid);
+    }
+    throw error;
+  }
+});
+
+export const handleSelectOptionByUid = defineToolHandler(async function handleSelectOptionByUid(
+  args: unknown
+): Promise<McpToolResponse> {
+  const { uid, value, label, index } = (args ?? {}) as {
+    uid: string;
+    value?: string;
+    label?: string;
+    index?: number;
+  };
+
+  if (!uid || typeof uid !== 'string') {
+    throw new Error('uid parameter is required and must be a string');
+  }
+
+  const provided = [value !== undefined, label !== undefined, index !== undefined].filter(
+    Boolean
+  ).length;
+  if (provided === 0) {
+    throw new Error('One of value, label, or index is required');
+  }
+  if (provided > 1) {
+    throw new Error('Provide only one of value, label, or index');
+  }
+
+  if (value !== undefined && typeof value !== 'string') {
+    throw new Error('value parameter must be a string');
+  }
+  if (label !== undefined && typeof label !== 'string') {
+    throw new Error('label parameter must be a string');
+  }
+  if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0)) {
+    throw new Error('index parameter must be a non-negative integer');
+  }
+
+  const { getFirefox } = await import('../index.js');
+  const firefox = await getFirefox();
+
+  try {
+    const selected = await firefox.selectOptionByUid(uid, {
+      ...(value !== undefined ? { value } : {}),
+      ...(label !== undefined ? { label } : {}),
+      ...(index !== undefined ? { index } : {}),
+    });
+    return successResponse(
+      `select ${uid} → "${selected.label}" (value="${selected.value}", index=${selected.index})`
+    );
   } catch (error) {
     throw handleUidError(error as Error, uid);
   }
@@ -433,10 +697,13 @@ export const handleTypeText = defineToolHandler(async function handleTypeText(
 export const module = defineModule({
   name: 'input',
   description:
-    'Interact with the page via UID-based clicks, typing, key presses, drag, and uploads.',
+    'Interact with the page via UID-based clicks, coordinate clicks, scrolling, dropdown selection, typing, key presses, drag, and uploads.',
   tools: [
     [clickByUidTool, handleClickByUid],
+    [clickAtTool, handleClickAt],
     [hoverByUidTool, handleHoverByUid],
+    [scrollTool, handleScroll],
+    [selectOptionByUidTool, handleSelectOptionByUid],
     [fillByUidTool, handleFillByUid],
     [dragByUidToUidTool, handleDragByUidToUid],
     [fillFormByUidTool, handleFillFormByUid],

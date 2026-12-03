@@ -65,6 +65,9 @@ export function createSnapshot(
     if (options?.includeAll !== undefined) {
       treeOptions.includeAll = options.includeAll;
     }
+    if (options?.viewportOnly !== undefined) {
+      treeOptions.viewportOnly = options.viewportOnly;
+    }
     const { newUids, ...result } = walkTree(rootElement, nextElementId, treeOptions);
 
     if (!result.tree) {

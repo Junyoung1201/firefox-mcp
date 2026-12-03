@@ -73,12 +73,29 @@ function findGeckodriverInSeleniumCache(binaryName: string): string | null {
 }
 
 async function findGeckodriverInNpmPackage(): Promise<string | null> {
+  // The npm `geckodriver` package uses @wdio/logger which writes download progress
+  // directly to process.stdout, corrupting the MCP JSON-RPC stdio stream.
+  // Silence @wdio/logger and redirect stdout writes to stderr during download().
+  const prevLogLevel = process.env.WDIO_LOG_LEVEL;
+  const origStdoutWrite = process.stdout.write.bind(process.stdout);
+  process.env.WDIO_LOG_LEVEL = 'silent';
+  process.stdout.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
+    return (process.stderr.write as (...args: unknown[]) => boolean)(chunk, encoding, cb);
+  }) as typeof process.stdout.write;
+
   try {
     const { download } = await import('geckodriver');
     log('geckodriver not found in PATH or selenium cache, downloading via npm package...');
     return await download();
   } catch {
     return null;
+  } finally {
+    process.stdout.write = origStdoutWrite;
+    if (prevLogLevel === undefined) {
+      delete process.env.WDIO_LOG_LEVEL;
+    } else {
+      process.env.WDIO_LOG_LEVEL = prevLogLevel;
+    }
   }
 }
 

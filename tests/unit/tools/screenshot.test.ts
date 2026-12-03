@@ -182,6 +182,14 @@ describe('Screenshot Tools', () => {
 
       expect(takeScreenshotPage).toHaveBeenCalledWith(true);
     });
+
+    it('should return image/jpeg when format is jpeg with quality', async () => {
+      const { handleScreenshotPage } = await import('../../../src/tools/screenshot.js');
+      const result = await handleScreenshotPage({ format: 'jpeg', quality: 75 });
+
+      expect(takeScreenshotPage).toHaveBeenCalledWith(false, { format: 'jpeg', quality: 75 });
+      expect(result.content[0]).toHaveProperty('mimeType', 'image/jpeg');
+    });
   });
 
   describe('Handler: saveTo restriction', () => {

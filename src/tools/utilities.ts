@@ -36,6 +36,54 @@ export const dismissDialogTool = {
   },
 } satisfies ToolDefinition;
 
+export const getDialogInfoTool = {
+  name: 'get_dialog_info',
+  description:
+    'Inspect any currently open browser dialog (alert/confirm/prompt/beforeunload), including its message text and default prompt value.',
+  annotations: {
+    readOnlyHint: true,
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {},
+  },
+} satisfies ToolDefinition;
+
+export const waitForTool = {
+  name: 'wait_for',
+  description:
+    'Wait until a CSS selector, visible text substring, or URL substring appears on the page (searches main document, same-origin iframes, and open shadow roots).',
+  annotations: {
+    readOnlyHint: true,
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      selector: {
+        type: 'string',
+        description: 'CSS selector to wait for',
+      },
+      text: {
+        type: 'string',
+        description: 'Text substring to wait for on the page',
+      },
+      url: {
+        type: 'string',
+        description: 'Substring to wait for in the current URL',
+      },
+      state: {
+        type: 'string',
+        enum: ['visible', 'attached', 'hidden'],
+        description: 'Selector state to wait for: visible (default), attached, or hidden',
+      },
+      timeout: {
+        type: 'number',
+        description: 'Timeout in milliseconds (default: 10000, max: 30000)',
+      },
+    },
+  },
+} satisfies ToolDefinition;
+
 // Tool definitions - History
 export const navigateHistoryTool = {
   name: 'navigate_history',
@@ -124,6 +172,80 @@ export const handleDismissDialog = defineToolHandler(async function handleDismis
   }
 });
 
+export const handleGetDialogInfo = defineToolHandler(async function handleGetDialogInfo(
+  _args: unknown
+): Promise<McpToolResponse> {
+  const { getFirefox } = await import('../index.js');
+  const firefox = await getFirefox();
+
+  const active = firefox.getActiveDialog();
+  if (active) {
+    const lines = [`Active dialog [${active.type}]: ${active.message}`];
+    if (active.defaultValue !== undefined) {
+      lines.push(`Default value: ${active.defaultValue}`);
+    }
+    return successResponse(lines.join('\n'));
+  }
+
+  const recent = firefox.getRecentClosedDialogs();
+  if (recent.length > 0) {
+    const last = recent[recent.length - 1]!;
+    const action = last.accepted ? 'accepted' : 'dismissed';
+    const msg = last.message ? `: ${last.message}` : '';
+    return successResponse(`No active dialog (last closed [${last.type}, ${action}]${msg})`);
+  }
+
+  return successResponse('No active dialog');
+});
+
+export const handleWaitFor = defineToolHandler(async function handleWaitFor(
+  args: unknown
+): Promise<McpToolResponse> {
+  const { selector, text, url, state, timeout } = (args ?? {}) as {
+    selector?: string;
+    text?: string;
+    url?: string;
+    state?: 'visible' | 'attached' | 'hidden';
+    timeout?: number;
+  };
+
+  if (!selector && !text && !url) {
+    throw new Error('At least one of selector, text, or url is required');
+  }
+
+  if (selector !== undefined && typeof selector !== 'string') {
+    throw new Error('selector parameter must be a string');
+  }
+  if (text !== undefined && typeof text !== 'string') {
+    throw new Error('text parameter must be a string');
+  }
+  if (url !== undefined && typeof url !== 'string') {
+    throw new Error('url parameter must be a string');
+  }
+  if (state !== undefined && !['visible', 'attached', 'hidden'].includes(state)) {
+    throw new Error('state parameter must be "visible", "attached", or "hidden"');
+  }
+  if (
+    timeout !== undefined &&
+    (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0)
+  ) {
+    throw new Error('timeout parameter must be a positive number');
+  }
+
+  const { getFirefox } = await import('../index.js');
+  const firefox = await getFirefox();
+
+  const result = await firefox.waitFor({
+    ...(selector !== undefined ? { selector } : {}),
+    ...(text !== undefined ? { text } : {}),
+    ...(url !== undefined ? { url } : {}),
+    ...(state !== undefined ? { state } : {}),
+    ...(timeout !== undefined ? { timeout } : {}),
+  });
+
+  return successResponse(`Matched ${result.matched} (${result.elapsedMs}ms)`);
+});
+
 // Handlers - History
 export const handleNavigateHistory = defineToolHandler(async function handleNavigateHistory(
   args: unknown
@@ -170,10 +292,12 @@ export const handleSetViewportSize = defineToolHandler(async function handleSetV
 
 export const module = defineModule({
   name: 'utilities',
-  description: 'Handle dialogs, history navigation, and viewport sizing.',
+  description: 'Handle dialogs, wait for page conditions, history navigation, and viewport sizing.',
   tools: [
+    [getDialogInfoTool, handleGetDialogInfo],
     [acceptDialogTool, handleAcceptDialog],
     [dismissDialogTool, handleDismissDialog],
+    [waitForTool, handleWaitFor],
     [navigateHistoryTool, handleNavigateHistory],
     [setViewportSizeTool, handleSetViewportSize],
   ],

@@ -7,9 +7,25 @@ import type { Browser, BrowsingContext, Network, Script } from 'webdriver-bidi-p
 import { FirefoxCore } from './core.js';
 import { BiDiFacade } from './bidi.js';
 import { logDebug } from '../utils/logger.js';
-import { ConsoleEvents, NetworkEvents, DebuggingEvents, DownloadEvents } from './events/index.js';
+import {
+  ConsoleEvents,
+  NetworkEvents,
+  DebuggingEvents,
+  DownloadEvents,
+  DialogEvents,
+  type ActiveDialogInfo,
+  type ClosedDialogInfo,
+} from './events/index.js';
 import type { NetworkBodyResult } from './events/network.js';
-import { DomInteractions } from './dom.js';
+import {
+  DomInteractions,
+  type MouseButton,
+  type ScreenshotOptions,
+  type ScrollOptions,
+  type SelectOptionParams,
+  type SelectOptionResult,
+  type WaitForOptions,
+} from './dom.js';
 import { PageManagement } from './pages.js';
 import { CacheManagement, type CacheBehavior } from './cache.js';
 import { SnapshotManager, type Snapshot, type SnapshotOptions } from './snapshot/index.js';
@@ -25,6 +41,7 @@ export class FirefoxClient {
   private networkEvents: NetworkEvents | null = null;
   private debuggingEvents: DebuggingEvents | null = null;
   private downloadEvents: DownloadEvents | null = null;
+  private dialogEvents: DialogEvents | null = null;
   private dom: DomInteractions | null = null;
   private pages: PageManagement | null = null;
   private cache: CacheManagement | null = null;
@@ -113,6 +130,14 @@ export class FirefoxClient {
       this.downloadEvents = null;
     }
 
+    this.dialogEvents = new DialogEvents(this.bidi);
+    try {
+      await this.dialogEvents.subscribe();
+    } catch {
+      logDebug('Unable to subscribe to dialog events');
+      this.dialogEvents = null;
+    }
+
     // Initialize DOM with UID resolver callback
     this.dom = new DomInteractions(
       this.bidi,
@@ -149,12 +174,32 @@ export class FirefoxClient {
 
   // UID-based input methods
 
-  async clickByUid(uid: string, dblClick = false): Promise<void> {
-    return await this.getDom().clickByUid(this.getContext(), uid, dblClick);
+  async clickByUid(uid: string, dblClick = false, button: MouseButton = 'left'): Promise<void> {
+    return await this.getDom().clickByUid(this.getContext(), uid, dblClick, button);
+  }
+
+  async clickAt(
+    x: number,
+    y: number,
+    options?: { dblClick?: boolean; button?: MouseButton }
+  ): Promise<void> {
+    return await this.getDom().clickAt(this.getContext(), x, y, options);
   }
 
   async hoverByUid(uid: string): Promise<void> {
     return await this.getDom().hoverByUid(this.getContext(), uid);
+  }
+
+  async scroll(options: ScrollOptions): Promise<void> {
+    return await this.getDom().scroll(this.getContext(), options);
+  }
+
+  async selectOptionByUid(uid: string, options: SelectOptionParams): Promise<SelectOptionResult> {
+    return await this.getDom().selectOptionByUid(this.getContext(), uid, options);
+  }
+
+  async waitFor(options: WaitForOptions): Promise<{ matched: string; elapsedMs: number }> {
+    return await this.getDom().waitFor(this.getContext(), options);
   }
 
   async fillByUid(uid: string, value: string): Promise<void> {
@@ -238,18 +283,55 @@ export class FirefoxClient {
     return await this.pages.setViewportSize(width, height);
   }
 
+  getActiveDialog(): ActiveDialogInfo | null {
+    return this.dialogEvents?.getActiveDialog(this.core.getCurrentContextId() ?? undefined) ?? null;
+  }
+
+  getRecentClosedDialogs(): ClosedDialogInfo[] {
+    return this.dialogEvents?.getRecentClosedDialogs() ?? [];
+  }
+
   async acceptDialog(promptText?: string): Promise<void> {
     if (!this.pages) {
       throw new Error('Not connected');
     }
-    return await this.pages.acceptDialog(promptText);
+    const active = this.getActiveDialog();
+    if (active && this.bidi) {
+      try {
+        await this.bidi.sendCommand('browsingContext.handleUserPrompt', {
+          context: active.context,
+          accept: true,
+          ...(promptText !== undefined ? { userText: promptText } : {}),
+        });
+        this.dialogEvents?.markClosed(active.context);
+        return;
+      } catch {
+        // Fallback to classic WebDriver alert handling below
+      }
+    }
+    await this.pages.acceptDialog(promptText);
+    this.dialogEvents?.markClosed(this.core.getCurrentContextId() ?? undefined);
   }
 
   async dismissDialog(): Promise<void> {
     if (!this.pages) {
       throw new Error('Not connected');
     }
-    return await this.pages.dismissDialog();
+    const active = this.getActiveDialog();
+    if (active && this.bidi) {
+      try {
+        await this.bidi.sendCommand('browsingContext.handleUserPrompt', {
+          context: active.context,
+          accept: false,
+        });
+        this.dialogEvents?.markClosed(active.context);
+        return;
+      } catch {
+        // Fallback to classic WebDriver alert handling below
+      }
+    }
+    await this.pages.dismissDialog();
+    this.dialogEvents?.markClosed(this.core.getCurrentContextId() ?? undefined);
   }
 
   getTabs(): Array<{ actor: string; title: string; url: string }> {
@@ -428,13 +510,14 @@ export class FirefoxClient {
 
   /**
    * @param fullPage Capture the whole scrollable document instead of the viewport
+   * @param options Optional screenshot format ('png' | 'jpeg') and quality (1-100)
    */
-  async takeScreenshotPage(fullPage = false): Promise<string> {
-    return await this.getDom().takeScreenshotPage(this.getContext(), fullPage);
+  async takeScreenshotPage(fullPage = false, options?: ScreenshotOptions): Promise<string> {
+    return await this.getDom().takeScreenshotPage(this.getContext(), fullPage, options);
   }
 
-  async takeScreenshotByUid(uid: string): Promise<string> {
-    return await this.getDom().takeScreenshotByUid(this.getContext(), uid);
+  async takeScreenshotByUid(uid: string, options?: ScreenshotOptions): Promise<string> {
+    return await this.getDom().takeScreenshotByUid(this.getContext(), uid, options);
   }
 
   async printPage(options: { landscape?: boolean; background?: boolean } = {}): Promise<string> {
@@ -576,6 +659,7 @@ export class FirefoxClient {
     this.networkEvents = null;
     this.debuggingEvents = null;
     this.downloadEvents = null;
+    this.dialogEvents = null;
     this.dom = null;
     this.pages = null;
     this.cache = null;

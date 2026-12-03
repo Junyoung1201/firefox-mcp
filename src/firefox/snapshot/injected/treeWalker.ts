@@ -15,7 +15,7 @@ import { getUid } from './uidRegistry.js';
 /**
  * Configuration
  */
-const MAX_DEPTH = 10;
+const MAX_DEPTH = 25;
 const MAX_NODES = 1000;
 
 /**
@@ -24,6 +24,7 @@ const MAX_NODES = 1000;
 export interface TreeWalkerOptions {
   includeAll?: boolean;
   includeIframes?: boolean;
+  viewportOnly?: boolean;
 }
 
 /**
@@ -59,14 +60,33 @@ export function walkTree(
   nextElementId: number,
   options: TreeWalkerOptions = {}
 ): TreeWalkerResult {
-  const { includeAll = false, includeIframes = true } = options;
+  const { includeAll = false, includeIframes = true, viewportOnly = false } = options;
 
   let nodeCount = 0;
   let elementId = nextElementId;
   let truncated = false;
   const newUids = new Map<string, Element>();
 
-  function walk(el: Element, depth: number): WalkResult {
+  const vpWidth = window.innerWidth || document.documentElement?.clientWidth || 0;
+  const vpHeight = window.innerHeight || document.documentElement?.clientHeight || 0;
+
+  function isInViewport(el: Element, offsetX: number, offsetY: number): boolean {
+    if (typeof el.getBoundingClientRect !== 'function') {
+      return true;
+    }
+    const rect = el.getBoundingClientRect();
+    // Elements with 0x0 size (e.g. wrapper/jsdom without layout) are not excluded when viewport is 0
+    if (vpWidth === 0 || vpHeight === 0) {
+      return true;
+    }
+    const left = rect.left + offsetX;
+    const right = rect.right + offsetX;
+    const top = rect.top + offsetY;
+    const bottom = rect.bottom + offsetY;
+    return right > 0 && left < vpWidth && bottom > 0 && top < vpHeight;
+  }
+
+  function walk(el: Element, depth: number, offsetX = 0, offsetY = 0): WalkResult {
     // Check limits
     if (depth > MAX_DEPTH) {
       truncated = true;
@@ -94,6 +114,34 @@ export function walkTree(
     // Always walk children first (bubble-up pattern)
     const childResults: SnapshotNode[] = [];
 
+    const walkChildList = (
+      children: HTMLCollection,
+      childOffsetX: number,
+      childOffsetY: number
+    ) => {
+      for (let i = 0; i < children.length; i++) {
+        if (nodeCount >= MAX_NODES) {
+          truncated = true;
+          break;
+        }
+
+        const child = children[i];
+        if (!child) {
+          continue;
+        }
+
+        const childResult = walk(child, depth + 1, childOffsetX, childOffsetY);
+
+        if (childResult.node) {
+          // Child is relevant, include it
+          childResults.push(childResult.node);
+        } else if (childResult.relevantChildren.length > 0) {
+          // Child is not relevant but has relevant descendants - bubble them up
+          childResults.push(...childResult.relevantChildren);
+        }
+      }
+    };
+
     // Handle iframes
     const tag = el.tagName.toLowerCase();
     if (tag === 'iframe' && includeIframes && elementIsRelevant) {
@@ -102,8 +150,15 @@ export function walkTree(
         const iframeDoc = iframe.contentDocument || iframe.contentWindow?.document;
 
         if (iframeDoc?.body) {
+          // Compute cumulative offset for viewport checks inside same-origin iframes
+          const iframeRect =
+            typeof iframe.getBoundingClientRect === 'function'
+              ? iframe.getBoundingClientRect()
+              : { left: 0, top: 0 };
+          const nextOffsetX = offsetX + iframeRect.left + (iframe.clientLeft || 0);
+          const nextOffsetY = offsetY + iframeRect.top + (iframe.clientTop || 0);
           // Same-origin iframe - traverse it
-          const iframeResult = walk(iframeDoc.body, depth + 1);
+          const iframeResult = walk(iframeDoc.body, depth + 1, nextOffsetX, nextOffsetY);
           if (iframeResult.node) {
             iframeResult.node.isIframe = true;
             iframeResult.node.frameSrc = iframe.src;
@@ -114,28 +169,17 @@ export function walkTree(
         // Cross-origin error - will be handled when creating node
       }
     } else {
-      // Walk regular children
-      for (let i = 0; i < el.children.length; i++) {
-        if (nodeCount >= MAX_NODES) {
-          truncated = true;
-          break;
-        }
-
-        const child = el.children[i];
-        if (!child) {
-          continue;
-        }
-
-        const childResult = walk(child, depth + 1);
-
-        if (childResult.node) {
-          // Child is relevant, include it
-          childResults.push(childResult.node);
-        } else if (childResult.relevantChildren.length > 0) {
-          // Child is not relevant but has relevant descendants - bubble them up
-          childResults.push(...childResult.relevantChildren);
-        }
+      // Walk open Shadow DOM children if present
+      if (el.shadowRoot && el.shadowRoot.children.length > 0) {
+        walkChildList(el.shadowRoot.children, offsetX, offsetY);
       }
+      // Walk regular light DOM children
+      walkChildList(el.children, offsetX, offsetY);
+    }
+
+    // Apply viewportOnly filter after walking children so in-viewport descendants can bubble up
+    if (viewportOnly && !isRoot && elementIsRelevant && !isInViewport(el, offsetX, offsetY)) {
+      return { node: null, relevantChildren: childResults };
     }
 
     // Now decide if THIS element should be included

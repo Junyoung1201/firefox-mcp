@@ -15,13 +15,13 @@ the Mozilla-internal build; the public package drops both.
 | ------------------------- | ----- | ---- | ----- | --------- | ------- | --- |
 | `pages`                   | 6     | yes  | yes   | yes       | yes     | yes |
 | `snapshot`                | 3     | yes  | yes   | yes       | yes     | yes |
-| `input`                   | 8     | yes  | yes   | yes       | yes     | yes |
+| `input`                   | 11    | yes  | yes   | yes       | yes     | yes |
 | `network`                 | 3     | -    | -     | yes       | yes     | yes |
 | `console`                 | 2     | -    | -     | yes       | yes     | yes |
 | `screenshot`              | 2     | yes  | yes   | yes       | yes     | yes |
 | `print`                   | 1     | -    | yes   | yes       | yes     | yes |
 | `downloads`               | 3     | -    | yes   | yes       | yes     | yes |
-| `utilities`               | 4     | -    | yes   | yes       | yes     | yes |
+| `utilities`               | 6     | -    | yes   | yes       | yes     | yes |
 | `management`              | 3     | -    | yes   | yes       | yes     | yes |
 | `launch` (moz build)      | 1     | -    | -     | -         | yes     | yes |
 | `webextension`            | 2     | -    | yes   | yes       | yes     | yes |
@@ -58,13 +58,13 @@ accepted paths.
 
 - [pages](#pages): Open, navigate, select, and close pages.
 - [snapshot](#snapshot): Capture accessibility/DOM snapshots and resolve UIDs.
-- [input](#input): Interact with the page via UID-based clicks, typing, key presses, drag, and uploads.
+- [input](#input): Interact with the page via UID-based clicks, coordinate clicks, scrolling, dropdown selection, typing, key presses, drag, and uploads.
 - [network](#network): List and inspect network requests, and control the HTTP cache.
 - [console](#console): Read and clear console messages.
 - [screenshot](#screenshot): Capture screenshots of the page or specific elements.
 - [print](#print): Print the page to PDF.
 - [downloads](#downloads): Monitor and manage file downloads.
-- [utilities](#utilities): Handle dialogs, history navigation, and viewport sizing.
+- [utilities](#utilities): Handle dialogs, wait for page conditions, history navigation, and viewport sizing.
 - [management](#management): Inspect Firefox options and logs, and close the browser.
 - [launch](#launch): Restart Firefox under a different launch configuration.
 - [webextension](#webextension): Install and uninstall web extensions.
@@ -153,6 +153,7 @@ Parameters:
 - `includeText` (boolean, optional) - Include text (default: true)
 - `maxDepth` (number, optional) - Max tree depth
 - `includeAll` (boolean, optional) - Include all visible elements without relevance filtering. Useful for Vue/Livewire apps (default: false)
+- `viewportOnly` (boolean, optional) - Only include elements currently intersecting the visible viewport. Reduces snapshot size on long pages (default: false)
 - `selector` (string, optional) - CSS selector to scope snapshot to specific element (e.g., "#app")
 - `saveTo` (boolean | string, optional) - Save the complete snapshot text to a file (ignores maxLines) instead of returning it inline. Pass a file path, an existing directory (generated file inside), or true (generated file under ~/.firefox-devtools-mcp/output/). Relative paths resolve against the current working directory.
 - `preview` (number, optional) - Number of characters of the saved output to return inline as a preview when saveTo is used. Omit for no preview.
@@ -175,15 +176,27 @@ No parameters.
 
 ## input
 
-Interact with the page via UID-based clicks, typing, key presses, drag, and uploads.
+Interact with the page via UID-based clicks, coordinate clicks, scrolling, dropdown selection, typing, key presses, drag, and uploads.
 
 ### `click_by_uid`
 
-Click element by UID. Set dblClick for double-click.
+Click element by UID. Set dblClick for double-click or button for middle/right click.
 
 Parameters:
 
 - `uid` (string, required) - Element UID from snapshot
+- `dblClick` (boolean, optional) - Double-click (default: false)
+- `button` (`left` | `middle` | `right`, optional) - Mouse button to click: left (default), middle, or right
+
+### `click_at`
+
+Click at viewport coordinates (x, y) in CSS pixels. Useful for canvas, maps, or custom widgets without DOM UIDs.
+
+Parameters:
+
+- `x` (number, required) - Viewport X coordinate in CSS pixels
+- `y` (number, required) - Viewport Y coordinate in CSS pixels
+- `button` (`left` | `middle` | `right`, optional) - Mouse button to click: left (default), middle, or right
 - `dblClick` (boolean, optional) - Double-click (default: false)
 
 ### `hover_by_uid`
@@ -193,6 +206,29 @@ Hover over element by UID.
 Parameters:
 
 - `uid` (string, required) - Element UID from snapshot
+
+### `scroll`
+
+Scroll the page or a specific element with mouse wheel deltas (positive deltaY scrolls down, negative scrolls up).
+
+Parameters:
+
+- `deltaY` (number, optional) - Vertical scroll delta in pixels (positive = down, negative = up)
+- `deltaX` (number, optional) - Horizontal scroll delta in pixels (positive = right, negative = left)
+- `uid` (string, optional) - Optional element UID to scroll over (defaults to viewport center)
+- `x` (number, optional) - Optional viewport X coordinate for wheel origin when uid is omitted
+- `y` (number, optional) - Optional viewport Y coordinate for wheel origin when uid is omitted
+
+### `select_option_by_uid`
+
+Select an option in a <select> dropdown by UID using value, visible label, or 0-based index, and dispatch input/change events.
+
+Parameters:
+
+- `uid` (string, required) - <select> element UID from snapshot
+- `value` (string, optional) - Option value attribute to select
+- `label` (string, optional) - Visible option label/text to select
+- `index` (number, optional) - 0-based index of the option to select
 
 ### `fill_by_uid`
 
@@ -333,22 +369,26 @@ Capture screenshots of the page or specific elements.
 
 _Read-only._
 
-Capture viewport screenshot as base64 PNG. Set fullPage for the whole scrollable document.
+Capture viewport screenshot as base64 PNG or JPEG. Set fullPage for the whole scrollable document.
 
 Parameters:
 
 - `fullPage` (boolean, optional) - Capture the whole scrollable document (default: false)
+- `format` (`png` | `jpeg`, optional) - Image format: png (default) or jpeg (smaller payload for faster browsing)
+- `quality` (number, optional) - JPEG quality from 1 to 100 (only used when format is "jpeg", e.g. 80)
 - `saveTo` (boolean | string, optional) - Save the screenshot to a file instead of returning it as image data in the response. Pass a file path, an existing directory (generated file inside), or true (generated file under ~/.firefox-devtools-mcp/output/). Relative paths resolve against the current working directory.
 
 ### `screenshot_by_uid`
 
 _Read-only._
 
-Capture element screenshot by UID as base64 PNG.
+Capture element screenshot by UID as base64 PNG or JPEG.
 
 Parameters:
 
 - `uid` (string, required) - Element UID from snapshot
+- `format` (`png` | `jpeg`, optional) - Image format: png (default) or jpeg (smaller payload for faster browsing)
+- `quality` (number, optional) - JPEG quality from 1 to 100 (only used when format is "jpeg", e.g. 80)
 - `saveTo` (boolean | string, optional) - Save the screenshot to a file instead of returning it as image data in the response. Pass a file path, an existing directory (generated file inside), or true (generated file under ~/.firefox-devtools-mcp/output/). Relative paths resolve against the current working directory.
 
 ## print
@@ -401,7 +441,15 @@ Parameters:
 
 ## utilities
 
-Handle dialogs, history navigation, and viewport sizing.
+Handle dialogs, wait for page conditions, history navigation, and viewport sizing.
+
+### `get_dialog_info`
+
+_Read-only._
+
+Inspect any currently open browser dialog (alert/confirm/prompt/beforeunload), including its message text and default prompt value.
+
+No parameters.
 
 ### `accept_dialog`
 
@@ -416,6 +464,20 @@ Parameters:
 Dismiss browser dialog.
 
 No parameters.
+
+### `wait_for`
+
+_Read-only._
+
+Wait until a CSS selector, visible text substring, or URL substring appears on the page (searches main document, same-origin iframes, and open shadow roots).
+
+Parameters:
+
+- `selector` (string, optional) - CSS selector to wait for
+- `text` (string, optional) - Text substring to wait for on the page
+- `url` (string, optional) - Substring to wait for in the current URL
+- `state` (`visible` | `attached` | `hidden`, optional) - Selector state to wait for: visible (default), attached, or hidden
+- `timeout` (number, optional) - Timeout in milliseconds (default: 10000, max: 30000)
 
 ### `navigate_history`
 

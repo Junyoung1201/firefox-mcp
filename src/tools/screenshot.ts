@@ -14,11 +14,22 @@ const SAVE_TO_SCHEMA = {
     'Save the screenshot to a file instead of returning it as image data in the response. Pass a file path, an existing directory (generated file inside), or true (generated file under ~/.firefox-devtools-mcp/output/). Relative paths resolve against the current working directory.',
 } as const;
 
+const FORMAT_SCHEMA = {
+  type: 'string',
+  enum: ['png', 'jpeg'],
+  description: 'Image format: png (default) or jpeg (smaller payload for faster browsing)',
+} as const;
+
+const QUALITY_SCHEMA = {
+  type: 'number',
+  description: 'JPEG quality from 1 to 100 (only used when format is "jpeg", e.g. 80)',
+} as const;
+
 // Tool definitions
 export const screenshotPageTool = {
   name: 'screenshot_page',
   description:
-    'Capture viewport screenshot as base64 PNG. Set fullPage for the whole scrollable document.',
+    'Capture viewport screenshot as base64 PNG or JPEG. Set fullPage for the whole scrollable document.',
   annotations: {
     readOnlyHint: true,
   },
@@ -29,6 +40,8 @@ export const screenshotPageTool = {
         type: 'boolean',
         description: 'Capture the whole scrollable document (default: false)',
       },
+      format: FORMAT_SCHEMA,
+      quality: QUALITY_SCHEMA,
       saveTo: SAVE_TO_SCHEMA,
     },
   },
@@ -36,7 +49,7 @@ export const screenshotPageTool = {
 
 export const screenshotByUidTool = {
   name: 'screenshot_by_uid',
-  description: 'Capture element screenshot by UID as base64 PNG.',
+  description: 'Capture element screenshot by UID as base64 PNG or JPEG.',
   annotations: {
     readOnlyHint: true,
   },
@@ -47,18 +60,51 @@ export const screenshotByUidTool = {
         type: 'string',
         description: 'Element UID from snapshot',
       },
+      format: FORMAT_SCHEMA,
+      quality: QUALITY_SCHEMA,
       saveTo: SAVE_TO_SCHEMA,
     },
     required: ['uid'],
   },
 } satisfies ToolDefinition;
 
+function parseScreenshotOptions(
+  format?: string,
+  quality?: number
+): { format: 'png' | 'jpeg'; options?: { format: 'png' | 'jpeg'; quality?: number } } {
+  if (format !== undefined && format !== 'png' && format !== 'jpeg') {
+    throw new Error('format parameter must be "png" or "jpeg"');
+  }
+  if (
+    quality !== undefined &&
+    (typeof quality !== 'number' || !Number.isFinite(quality) || quality < 1 || quality > 100)
+  ) {
+    throw new Error('quality parameter must be a number between 1 and 100');
+  }
+  const resolvedFormat: 'png' | 'jpeg' = format === 'jpeg' ? 'jpeg' : 'png';
+  if (resolvedFormat === 'jpeg') {
+    return {
+      format: 'jpeg',
+      options: {
+        format: 'jpeg',
+        ...(quality !== undefined ? { quality } : {}),
+      },
+    };
+  }
+  return { format: 'png' };
+}
+
 /**
  * Save screenshot to file and return text response with path.
  */
-async function saveScreenshot(base64Png: string, saveTo: true | string): Promise<McpToolResponse> {
-  const buffer = Buffer.from(base64Png, 'base64');
-  const saved = await saveOutput(buffer, saveTo === true ? undefined : saveTo, 'screenshot', 'png');
+async function saveScreenshot(
+  base64Data: string,
+  saveTo: true | string,
+  format: 'png' | 'jpeg' = 'png'
+): Promise<McpToolResponse> {
+  const buffer = Buffer.from(base64Data, 'base64');
+  const ext = format === 'jpeg' ? 'jpg' : 'png';
+  const saved = await saveOutput(buffer, saveTo === true ? undefined : saveTo, 'screenshot', ext);
 
   return successResponse(
     `Screenshot saved to: ${saved.path} (${(saved.bytes / 1024).toFixed(1)}KB)`
@@ -68,13 +114,13 @@ async function saveScreenshot(base64Png: string, saveTo: true | string): Promise
 /**
  * Return screenshot as native image content for GUI MCP clients.
  */
-function imageResponse(base64Png: string): McpToolResponse {
+function imageResponse(base64Data: string, format: 'png' | 'jpeg' = 'png'): McpToolResponse {
   return {
     content: [
       {
         type: 'image',
-        data: base64Png,
-        mimeType: 'image/png',
+        data: base64Data,
+        mimeType: format === 'jpeg' ? 'image/jpeg' : 'image/png',
       },
     ],
   };
@@ -84,48 +130,66 @@ function imageResponse(base64Png: string): McpToolResponse {
 export const handleScreenshotPage = defineToolHandler(async function handleScreenshotPage(
   args: unknown
 ): Promise<McpToolResponse> {
-  const { fullPage, saveTo } = (args ?? {}) as { fullPage?: boolean; saveTo?: boolean | string };
+  const { fullPage, format, quality, saveTo } = (args ?? {}) as {
+    fullPage?: boolean;
+    format?: 'png' | 'jpeg';
+    quality?: number;
+    saveTo?: boolean | string;
+  };
+
+  const parsed = parseScreenshotOptions(format, quality);
 
   const { getFirefox } = await import('../index.js');
   const firefox = await getFirefox();
 
-  const base64Png = await firefox.takeScreenshotPage(fullPage === true);
+  const base64Data = parsed.options
+    ? await firefox.takeScreenshotPage(fullPage === true, parsed.options)
+    : await firefox.takeScreenshotPage(fullPage === true);
 
-  if (!base64Png || typeof base64Png !== 'string') {
+  if (!base64Data || typeof base64Data !== 'string') {
     throw new Error('Invalid screenshot data');
   }
 
   if (saveTo) {
-    return await saveScreenshot(base64Png, saveTo);
+    return await saveScreenshot(base64Data, saveTo, parsed.format);
   }
 
-  return imageResponse(base64Png);
+  return imageResponse(base64Data, parsed.format);
 });
 
 export const handleScreenshotByUid = defineToolHandler(async function handleScreenshotByUid(
   args: unknown
 ): Promise<McpToolResponse> {
-  const { uid, saveTo } = args as { uid: string; saveTo?: boolean | string };
+  const { uid, format, quality, saveTo } = args as {
+    uid: string;
+    format?: 'png' | 'jpeg';
+    quality?: number;
+    saveTo?: boolean | string;
+  };
 
   if (!uid || typeof uid !== 'string') {
     throw new Error('uid required');
   }
 
+  const parsed = parseScreenshotOptions(format, quality);
+
   const { getFirefox } = await import('../index.js');
   const firefox = await getFirefox();
 
   try {
-    const base64Png = await firefox.takeScreenshotByUid(uid);
+    const base64Data = parsed.options
+      ? await firefox.takeScreenshotByUid(uid, parsed.options)
+      : await firefox.takeScreenshotByUid(uid);
 
-    if (!base64Png || typeof base64Png !== 'string') {
+    if (!base64Data || typeof base64Data !== 'string') {
       throw new Error('Invalid screenshot data');
     }
 
     if (saveTo) {
-      return await saveScreenshot(base64Png, saveTo);
+      return await saveScreenshot(base64Data, saveTo, parsed.format);
     }
 
-    return imageResponse(base64Png);
+    return imageResponse(base64Data, parsed.format);
   } catch (error) {
     throw handleUidError(error as Error, uid);
   }

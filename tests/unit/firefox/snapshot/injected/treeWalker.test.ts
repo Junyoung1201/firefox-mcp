@@ -170,20 +170,38 @@ describe('treeWalker', () => {
   });
 
   describe('limits', () => {
-    it('sets truncated=true when MAX_DEPTH (10) is exceeded', () => {
-      // Build a DOM tree 12 levels deep with semantic (relevant) nodes
+    it('sets truncated=true when MAX_DEPTH (25) is exceeded', () => {
+      // Build a DOM tree 28 levels deep with semantic (relevant) nodes
       let html = '';
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 28; i++) {
         html += '<nav>';
       }
       html += '<button>deep</button>';
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 28; i++) {
         html += '</nav>';
       }
       document.body.innerHTML = html;
 
       const result = walkTree(document.body, 1);
       expect(result.truncated).toBe(true);
+    });
+
+    it('traverses moderately deep DOM trees (15 levels) without truncation', () => {
+      let html = '';
+      for (let i = 0; i < 15; i++) {
+        html += '<div>';
+      }
+      html += '<button>reachable</button>';
+      for (let i = 0; i < 15; i++) {
+        html += '</div>';
+      }
+      document.body.innerHTML = html;
+
+      const result = walkTree(document.body, 1);
+      expect(result.truncated).toBe(false);
+      const findButton = (node: SnapshotNode): boolean =>
+        node.tag === 'button' || node.children.some(findButton);
+      expect(findButton(result.tree!)).toBe(true);
     });
 
     it('sets truncated=true when MAX_NODES (1000) is exceeded', () => {
@@ -290,6 +308,82 @@ describe('treeWalker', () => {
       document.getElementById('go')!.remove();
 
       expect(lookupElement(btn!.uid)).toBeNull();
+    });
+  });
+
+  describe('shadow DOM and viewportOnly', () => {
+    it('traverses elements inside open shadow roots', () => {
+      const host = document.createElement('div');
+      const shadow = host.attachShadow({ mode: 'open' });
+      const btn = document.createElement('button');
+      btn.textContent = 'Shadow Action';
+      shadow.appendChild(btn);
+      document.body.appendChild(host);
+
+      const result = walkTree(document.body, 1);
+      const findButton = (node: SnapshotNode): SnapshotNode | null => {
+        if (node.tag === 'button') {
+          return node;
+        }
+        for (const c of node.children) {
+          const hit = findButton(c);
+          if (hit) {
+            return hit;
+          }
+        }
+        return null;
+      };
+      const found = findButton(result.tree!);
+      expect(found).not.toBeNull();
+      expect(found!.name).toBe('Shadow Action');
+    });
+
+    it('filters out off-screen elements when viewportOnly is true', () => {
+      const origW = window.innerWidth;
+      const origH = window.innerHeight;
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: 720, configurable: true });
+
+      try {
+        const visibleBtn = document.createElement('button');
+        visibleBtn.textContent = 'In View';
+        vi.spyOn(visibleBtn, 'getBoundingClientRect').mockReturnValue({
+          left: 10,
+          right: 110,
+          top: 10,
+          bottom: 50,
+          width: 100,
+          height: 40,
+          x: 10,
+          y: 10,
+          toJSON: () => ({}),
+        });
+
+        const offscreenBtn = document.createElement('button');
+        offscreenBtn.textContent = 'Below Fold';
+        vi.spyOn(offscreenBtn, 'getBoundingClientRect').mockReturnValue({
+          left: 10,
+          right: 110,
+          top: 1500,
+          bottom: 1540,
+          width: 100,
+          height: 40,
+          x: 10,
+          y: 1500,
+          toJSON: () => ({}),
+        });
+
+        document.body.appendChild(visibleBtn);
+        document.body.appendChild(offscreenBtn);
+
+        const result = walkTree(document.body, 1, { viewportOnly: true });
+        const names = result.tree!.children.map((c) => c.name);
+        expect(names).toContain('In View');
+        expect(names).not.toContain('Below Fold');
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { value: origW, configurable: true });
+        Object.defineProperty(window, 'innerHeight', { value: origH, configurable: true });
+      }
     });
   });
 

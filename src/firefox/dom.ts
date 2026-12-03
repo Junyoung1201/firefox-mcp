@@ -5,6 +5,60 @@
 import { Key } from 'selenium-webdriver';
 import type { BrowsingContext, Input, Script } from 'webdriver-bidi-protocol';
 import type { BiDiFacade } from './bidi';
+import { nativeToLocalValue } from '../utils/local-value.js';
+
+export type MouseButton = 'left' | 'middle' | 'right';
+
+const MOUSE_BUTTON_MAP: Record<MouseButton, number> = {
+  left: 0,
+  middle: 1,
+  right: 2,
+};
+
+export interface ScreenshotOptions {
+  format?: 'png' | 'jpeg';
+  quality?: number;
+}
+
+export interface ScrollOptions {
+  deltaX?: number;
+  deltaY?: number;
+  uid?: string;
+  x?: number;
+  y?: number;
+}
+
+export interface SelectOptionParams {
+  value?: string;
+  label?: string;
+  index?: number;
+}
+
+export interface SelectOptionResult {
+  value: string;
+  label: string;
+  index: number;
+}
+
+export interface WaitForOptions {
+  selector?: string;
+  text?: string;
+  url?: string;
+  state?: 'attached' | 'visible' | 'hidden';
+  timeout?: number;
+}
+
+function buildScreenshotFormat(options?: ScreenshotOptions): BrowsingContext.ImageFormat {
+  if (options?.format === 'jpeg') {
+    const format: BrowsingContext.ImageFormat = { type: 'image/jpeg' };
+    if (options.quality !== undefined) {
+      const clamped = Math.min(100, Math.max(1, options.quality));
+      format.quality = clamped / 100;
+    }
+    return format;
+  }
+  return { type: 'png' };
+}
 
 /**
  * Key names accepted by press_key. Names are matched case-insensitively.
@@ -165,53 +219,71 @@ export class DomInteractions {
   ) {}
 
   /**
-   * Wait until an element is visible, ignoring failures.
+   * Wait for element visibility in-page, scroll into view if needed, and compute
+   * its center point in top-level viewport coordinates (accounting for nested
+   * same-origin iframes). Combines wait + scroll + rect lookup into a single
+   * BiDi round-trip.
    */
-  private async waitForVisible(
+  private async waitScrollAndGetCenterPoint(
     context: BrowsingContext.BrowsingContext,
     el: Script.SharedReference,
     timeout = 5000
-  ): Promise<void> {
-    const deadline = Date.now() + timeout;
-    while (Date.now() < deadline) {
-      try {
-        const isVisible = await this.bidi.callFunction(
-          context,
-          'el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })',
-          [el]
-        );
-        if (isVisible) {
-          return;
-        }
-      } catch {
-        // Element may not be ready yet
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    // Visibility wait is best-effort; don't throw
-  }
-
-  private async scrollAndGetInViewCenterPoint(
-    context: BrowsingContext.BrowsingContext,
-    el: Script.SharedReference
   ): Promise<{ x: number; y: number }> {
     return await this.bidi.callFunction(
       context,
       `
-      async (el) => {
+      async (el, timeoutMs) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          try {
+            if (typeof el.checkVisibility === 'function'
+                ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+                : true) {
+              break;
+            }
+          } catch {
+            // Element may not be ready yet
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+
+        const elWin = el.ownerDocument?.defaultView || window;
         let rect = el.getBoundingClientRect();
-        if (rect.left >= innerWidth || rect.right <= 0 || rect.top >= innerHeight || rect.bottom <= 0) {
-          el.scrollIntoView({ behavior: "instant" });
+        if (
+          rect.left >= elWin.innerWidth ||
+          rect.right <= 0 ||
+          rect.top >= elWin.innerHeight ||
+          rect.bottom <= 0
+        ) {
+          el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
           rect = el.getBoundingClientRect();
         }
-        const left = Math.min(Math.max(rect.left, 0), innerWidth);
-        const right = Math.min(Math.max(rect.right, 0), innerWidth);
-        const top = Math.min(Math.max(rect.top, 0), innerHeight);
-        const bottom = Math.min(Math.max(rect.bottom, 0), innerHeight);
+
+        // Accumulate offsets from any enclosing same-origin iframes up to top window
+        let offsetX = 0;
+        let offsetY = 0;
+        let curWin = elWin;
+        while (curWin && curWin !== window && curWin.frameElement) {
+          const frameEl = curWin.frameElement;
+          const fRect = frameEl.getBoundingClientRect();
+          offsetX += fRect.left + (frameEl.clientLeft || 0);
+          offsetY += fRect.top + (frameEl.clientTop || 0);
+          curWin = curWin.parent;
+        }
+
+        const absLeft = rect.left + offsetX;
+        const absRight = rect.right + offsetX;
+        const absTop = rect.top + offsetY;
+        const absBottom = rect.bottom + offsetY;
+
+        const left = Math.min(Math.max(absLeft, 0), innerWidth);
+        const right = Math.min(Math.max(absRight, 0), innerWidth);
+        const top = Math.min(Math.max(absTop, 0), innerHeight);
+        const bottom = Math.min(Math.max(absBottom, 0), innerHeight);
         return { x: (left + right) / 2, y: (top + bottom) / 2 };
       }
       `,
-      [el]
+      [el, nativeToLocalValue(timeout)]
     );
   }
 
@@ -235,6 +307,16 @@ export class DomInteractions {
     });
   }
 
+  private async sendWheelActions(
+    context: BrowsingContext.BrowsingContext,
+    actions: Input.WheelSourceAction[]
+  ): Promise<void> {
+    await this.bidi.sendCommand('input.performActions', {
+      context,
+      actions: [{ type: 'wheel', id: 'mcp_wheel', actions }],
+    });
+  }
+
   // ============================================================================
   // UID-based input methods
   // ============================================================================
@@ -246,19 +328,32 @@ export class DomInteractions {
   async clickByUid(
     context: BrowsingContext.BrowsingContext,
     uid: string,
-    dblClick = false
+    dblClick = false,
+    button: MouseButton = 'left'
   ): Promise<void> {
     const el = await this.resolveUid(context, uid);
-    await this.waitForVisible(context, el);
-    const { x, y } = await this.scrollAndGetInViewCenterPoint(context, el);
+    const { x, y } = await this.waitScrollAndGetCenterPoint(context, el);
+    await this.clickAt(context, x, y, { dblClick, button });
+  }
+
+  /**
+   * Click at viewport coordinates (x, y) with optional mouse button and double-click.
+   */
+  async clickAt(
+    context: BrowsingContext.BrowsingContext,
+    x: number,
+    y: number,
+    options: { dblClick?: boolean; button?: MouseButton } = {}
+  ): Promise<void> {
+    const buttonCode = MOUSE_BUTTON_MAP[options.button ?? 'left'];
     const actions: Input.PointerSourceAction[] = [
       { type: 'pointerMove', x, y },
-      { type: 'pointerDown', button: 0 },
-      { type: 'pointerUp', button: 0 },
+      { type: 'pointerDown', button: buttonCode },
+      { type: 'pointerUp', button: buttonCode },
     ];
-    if (dblClick) {
-      actions.push({ type: 'pointerDown', button: 0 });
-      actions.push({ type: 'pointerUp', button: 0 });
+    if (options.dblClick) {
+      actions.push({ type: 'pointerDown', button: buttonCode });
+      actions.push({ type: 'pointerUp', button: buttonCode });
     }
     await this.sendPointerActions(context, actions);
   }
@@ -268,13 +363,97 @@ export class DomInteractions {
    */
   async hoverByUid(context: BrowsingContext.BrowsingContext, uid: string): Promise<void> {
     const el = await this.resolveUid(context, uid);
-    await this.waitForVisible(context, el);
-    const { x, y } = await this.scrollAndGetInViewCenterPoint(context, el);
+    const { x, y } = await this.waitScrollAndGetCenterPoint(context, el);
     await this.sendPointerActions(context, [{ type: 'pointerMove', x, y }]);
   }
 
   /**
-   * Fill input field by UID
+   * Scroll the page or a specific element using native wheel actions.
+   */
+  async scroll(context: BrowsingContext.BrowsingContext, options: ScrollOptions): Promise<void> {
+    const deltaX = Math.round(options.deltaX ?? 0);
+    const deltaY = Math.round(options.deltaY ?? 0);
+
+    let x: number;
+    let y: number;
+
+    if (options.uid) {
+      const el = await this.resolveUid(context, options.uid);
+      const center = await this.waitScrollAndGetCenterPoint(context, el);
+      x = Math.round(center.x);
+      y = Math.round(center.y);
+    } else if (options.x !== undefined && options.y !== undefined) {
+      x = Math.round(options.x);
+      y = Math.round(options.y);
+    } else {
+      const center = await this.bidi.evaluate<{ x: number; y: number }>(
+        context,
+        '({ x: Math.floor(window.innerWidth / 2), y: Math.floor(window.innerHeight / 2) })'
+      );
+      x = Math.round(center?.x ?? 200);
+      y = Math.round(center?.y ?? 200);
+    }
+
+    await this.sendWheelActions(context, [
+      { type: 'scroll', x, y, deltaX, deltaY, origin: 'viewport' },
+    ]);
+  }
+
+  /**
+   * Select an option in a <select> element by UID using value, visible label, or index.
+   */
+  async selectOptionByUid(
+    context: BrowsingContext.BrowsingContext,
+    uid: string,
+    options: SelectOptionParams
+  ): Promise<SelectOptionResult> {
+    const el = await this.resolveUid(context, uid);
+    return await this.bidi.callFunction<SelectOptionResult>(
+      context,
+      `
+      (el, opts) => {
+        if (el.nodeName !== 'SELECT') {
+          throw new Error('Element is not a <select> element (found <' + el.nodeName.toLowerCase() + '>)');
+        }
+        const optList = Array.from(el.options);
+        let targetIndex = -1;
+
+        if (typeof opts.value === 'string') {
+          targetIndex = optList.findIndex((o) => o.value === opts.value);
+        } else if (typeof opts.label === 'string') {
+          const trimmed = opts.label.trim();
+          targetIndex = optList.findIndex(
+            (o) => (o.textContent || '').trim() === trimmed || (o.label || '').trim() === trimmed
+          );
+        } else if (typeof opts.index === 'number') {
+          if (opts.index >= 0 && opts.index < optList.length) {
+            targetIndex = opts.index;
+          }
+        }
+
+        if (targetIndex === -1) {
+          throw new Error('No matching option found in <select>');
+        }
+
+        const chosen = optList[targetIndex];
+        el.selectedIndex = targetIndex;
+        el.value = chosen.value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+
+        return {
+          value: chosen.value,
+          label: (chosen.textContent || chosen.label || '').trim(),
+          index: targetIndex,
+        };
+      }
+      `,
+      [el, nativeToLocalValue(options)]
+    );
+  }
+
+  /**
+   * Fill input field by UID (uses framework-compatible value clearing before typing)
    */
   async fillByUid(
     context: BrowsingContext.BrowsingContext,
@@ -286,17 +465,35 @@ export class DomInteractions {
       context,
       `
       (el) => {
-        if (el.nodeName === 'INPUT' || el.nodeName === 'TEXTAREA') {
-          el.value = '';
-        } else if (el.isContentEditable) {
-         el.textContent = '';
-        }
+        const win = el.ownerDocument?.defaultView || window;
         el.focus();
+        if (el.nodeName === 'INPUT') {
+          const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set;
+          if (setter) {
+            setter.call(el, '');
+          } else {
+            el.value = '';
+          }
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        } else if (el.nodeName === 'TEXTAREA') {
+          const setter = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value')?.set;
+          if (setter) {
+            setter.call(el, '');
+          } else {
+            el.value = '';
+          }
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        } else if (el.isContentEditable) {
+          el.textContent = '';
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       }
       `,
       [el]
     );
-    await this.sendKeyActions(context, textKeyActions(value));
+    if (value.length > 0) {
+      await this.sendKeyActions(context, textKeyActions(value));
+    }
   }
 
   /**
@@ -409,7 +606,28 @@ export class DomInteractions {
    */
   private async focusByUid(context: BrowsingContext.BrowsingContext, uid: string): Promise<void> {
     const el = await this.resolveUid(context, uid);
-    await this.waitForVisible(context, el, 5000);
+    await this.bidi.callFunction(
+      context,
+      `
+      async (el) => {
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          try {
+            if (typeof el.checkVisibility === 'function'
+                ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+                : true) {
+              return true;
+            }
+          } catch {
+            // Element may not be ready yet
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        return false;
+      }
+      `,
+      [el]
+    );
     const focused = await this.bidi.callFunction(
       context,
       '(el) => { el.focus(); return el.getRootNode().activeElement === el; }',
@@ -422,6 +640,158 @@ export class DomInteractions {
     }
   }
 
+  /**
+   * Wait until a selector, text substring, or URL substring condition is met.
+   * Polls inside the page (including same-origin iframes and open shadow roots)
+   * to avoid repeated BiDi round-trips.
+   */
+  async waitFor(
+    context: BrowsingContext.BrowsingContext,
+    options: WaitForOptions
+  ): Promise<{ matched: string; elapsedMs: number }> {
+    const timeout = Math.min(Math.max(100, options.timeout ?? 10000), 30000);
+    const state = options.state ?? 'visible';
+    const startTime = Date.now();
+
+    const matched = await this.bidi.callFunction<boolean>(
+      context,
+      `
+      async (opts) => {
+        const deadline = Date.now() + opts.timeout;
+
+        function collectRoots(doc) {
+          const roots = [doc];
+          const stack = [doc];
+          while (stack.length > 0) {
+            const root = stack.pop();
+            if (!root || !root.querySelectorAll) continue;
+            for (const el of root.querySelectorAll('*')) {
+              if (el.shadowRoot) {
+                roots.push(el.shadowRoot);
+                stack.push(el.shadowRoot);
+              }
+              if (el.tagName === 'IFRAME') {
+                try {
+                  const idoc = el.contentDocument;
+                  if (idoc) {
+                    roots.push(idoc);
+                    stack.push(idoc);
+                  }
+                } catch {
+                  // Cross-origin iframe
+                }
+              }
+            }
+          }
+          return roots;
+        }
+
+        function isElVisible(el) {
+          if (typeof el.checkVisibility === 'function') {
+            return el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+          }
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 || rect.height > 0;
+        }
+
+        function checkCondition() {
+          if (opts.url && !window.location.href.includes(opts.url)) {
+            return false;
+          }
+
+          if (opts.selector || opts.text) {
+            const roots = collectRoots(document);
+
+            if (opts.selector) {
+              let found = null;
+              for (const root of roots) {
+                try {
+                  const el = root.querySelector(opts.selector);
+                  if (el) {
+                    found = el;
+                    break;
+                  }
+                } catch {
+                  throw new Error('Invalid selector: ' + opts.selector);
+                }
+              }
+              if (opts.state === 'hidden') {
+                if (found && isElVisible(found)) {
+                  return false;
+                }
+              } else if (opts.state === 'attached') {
+                if (!found) {
+                  return false;
+                }
+              } else {
+                // visible
+                if (!found || !isElVisible(found)) {
+                  return false;
+                }
+              }
+            }
+
+            if (opts.text) {
+              let textFound = false;
+              for (const root of roots) {
+                const bodyText =
+                  root.body ? root.body.innerText : root.textContent || '';
+                if (bodyText && bodyText.includes(opts.text)) {
+                  textFound = true;
+                  break;
+                }
+              }
+              if (!textFound) {
+                return false;
+              }
+            }
+          }
+
+          return true;
+        }
+
+        while (true) {
+          if (checkCondition()) {
+            return true;
+          }
+          if (Date.now() >= deadline) {
+            return false;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      }
+      `,
+      [nativeToLocalValue({ ...options, state, timeout })],
+      undefined,
+      timeout + 2000
+    );
+
+    const elapsedMs = Date.now() - startTime;
+    if (!matched) {
+      const parts: string[] = [];
+      if (options.selector) {
+        parts.push(`selector "${options.selector}" (${state})`);
+      }
+      if (options.text) {
+        parts.push(`text "${options.text}"`);
+      }
+      if (options.url) {
+        parts.push(`url "${options.url}"`);
+      }
+      throw new Error(`Timed out after ${timeout}ms waiting for ${parts.join(', ')}`);
+    }
+
+    const desc = [
+      options.selector ? `selector="${options.selector}" (${state})` : null,
+      options.text ? `text="${options.text}"` : null,
+      options.url ? `url="${options.url}"` : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+
+    return { matched: desc, elapsedMs };
+  }
+
   // ============================================================================
   // Screenshot
   // ============================================================================
@@ -429,15 +799,17 @@ export class DomInteractions {
   /**
    * Take screenshot of the entire page
    * @param fullPage Capture the whole document via the Firefox-only full screenshot endpoint
-   * @returns PNG as base64 string
+   * @param options Optional image format ('png' | 'jpeg') and JPEG quality (1-100)
+   * @returns Image data as base64 string
    */
   async takeScreenshotPage(
     context: BrowsingContext.BrowsingContext,
-    fullPage = false
+    fullPage = false,
+    options?: ScreenshotOptions
   ): Promise<string> {
     const result = await this.bidi.sendCommand('browsingContext.captureScreenshot', {
       context,
-      format: { type: 'png' },
+      format: buildScreenshotFormat(options),
       origin: fullPage ? 'document' : 'viewport',
     });
     return result.data;
@@ -460,20 +832,21 @@ export class DomInteractions {
    * Take screenshot of element by UID
    * Scrolls element into view, then captures it
    * @param uid Element UID from snapshot
-   * @returns PNG as base64 string
+   * @param options Optional image format ('png' | 'jpeg') and JPEG quality (1-100)
+   * @returns Image data as base64 string
    */
   async takeScreenshotByUid(
     context: BrowsingContext.BrowsingContext,
-    uid: string
+    uid: string,
+    options?: ScreenshotOptions
   ): Promise<string> {
     const el = await this.resolveUid(context, uid);
-    await this.waitForVisible(context, el);
-    await this.scrollAndGetInViewCenterPoint(context, el);
+    await this.waitScrollAndGetCenterPoint(context, el);
 
     // Take screenshot of element (WebDriver BiDi automatically crops to element bounds)
     const result = await this.bidi.sendCommand('browsingContext.captureScreenshot', {
       context,
-      format: { type: 'png' },
+      format: buildScreenshotFormat(options),
       clip: { type: 'element', element: el },
     });
     return result.data;

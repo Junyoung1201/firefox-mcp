@@ -41,11 +41,12 @@ export function isVisible(el: Element): boolean {
     return false;
   }
 
-  // Check current element and all ancestors
+  // Check current element and all ancestors (crossing open shadow roots)
   let current: Element | null = el;
-  while (current && current !== document.documentElement) {
+  while (current && current !== current.ownerDocument?.documentElement) {
     try {
-      const style = window.getComputedStyle(current);
+      const view = current.ownerDocument?.defaultView ?? window;
+      const style = view.getComputedStyle(current);
       // Parse opacity as number to handle '0', '0.0', '0.00', etc.
       const opacity = parseFloat(style.opacity);
       if (
@@ -59,7 +60,16 @@ export function isVisible(el: Element): boolean {
     } catch {
       return false;
     }
-    current = current.parentElement;
+    if (current.parentElement) {
+      current = current.parentElement;
+    } else {
+      const root = current.getRootNode?.();
+      if (root && typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot) {
+        current = root.host;
+      } else {
+        current = null;
+      }
+    }
   }
 
   return true;

@@ -22,6 +22,7 @@ export const SNAPSHOT_MANAGER_SANDBOX = 'snapshot-manager';
 export interface SnapshotOptions {
   includeAll?: boolean;
   selector?: string;
+  viewportOnly?: boolean;
 }
 
 /**

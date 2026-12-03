@@ -47,6 +47,11 @@ export const takeSnapshotTool = {
         description:
           'Include all visible elements without relevance filtering. Useful for Vue/Livewire apps (default: false)',
       },
+      viewportOnly: {
+        type: 'boolean',
+        description:
+          'Only include elements currently intersecting the visible viewport. Reduces snapshot size on long pages (default: false)',
+      },
       selector: {
         type: 'string',
         description: 'CSS selector to scope snapshot to specific element (e.g., "#app")',
@@ -106,6 +111,7 @@ export const handleTakeSnapshot = defineToolHandler(async function handleTakeSna
       includeText = true,
       maxDepth,
       includeAll = false,
+      viewportOnly = false,
       selector,
       saveTo,
       preview,
@@ -115,6 +121,7 @@ export const handleTakeSnapshot = defineToolHandler(async function handleTakeSna
       includeText?: boolean;
       maxDepth?: number;
       includeAll?: boolean;
+      viewportOnly?: boolean;
       selector?: string;
       saveTo?: boolean | string;
       preview?: number;
@@ -131,6 +138,9 @@ export const handleTakeSnapshot = defineToolHandler(async function handleTakeSna
     const snapshotOptions: any = {};
     if (includeAll) {
       snapshotOptions.includeAll = includeAll;
+    }
+    if (viewportOnly) {
+      snapshotOptions.viewportOnly = viewportOnly;
     }
     if (selector) {
       snapshotOptions.selector = selector;
@@ -185,6 +195,9 @@ export const handleTakeSnapshot = defineToolHandler(async function handleTakeSna
     }
     if (includeAll) {
       output += ' [includeAll: true]';
+    }
+    if (viewportOnly) {
+      output += ' [viewportOnly: true]';
     }
     if (wasCapped) {
       output += ` [maxLines capped: ${TOKEN_LIMITS.MAX_SNAPSHOT_LINES_CAP}]`;

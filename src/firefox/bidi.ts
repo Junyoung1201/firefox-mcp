@@ -190,10 +190,11 @@ export class BiDiFacade extends EventEmitter<FirefoxEventMap> {
     context: BrowsingContext.BrowsingContext,
     functionDeclaration: string,
     args: Script.LocalValue[],
-    sandbox?: string
+    sandbox?: string,
+    timeout?: number
   ): Promise<T> {
     return remoteValueToNative(
-      await this.callFunctionRaw(context, functionDeclaration, args, sandbox)
+      await this.callFunctionRaw(context, functionDeclaration, args, sandbox, timeout)
     ) as T;
   }
 
@@ -201,14 +202,19 @@ export class BiDiFacade extends EventEmitter<FirefoxEventMap> {
     context: BrowsingContext.BrowsingContext,
     functionDeclaration: string,
     args: Script.LocalValue[],
-    sandbox?: string
+    sandbox?: string,
+    timeout?: number
   ): Promise<Script.RemoteValue> {
-    const result = await this.sendCommand('script.callFunction', {
-      functionDeclaration,
-      arguments: args,
-      awaitPromise: true,
-      target: { context, sandbox },
-    });
+    const result = await this.sendCommand(
+      'script.callFunction',
+      {
+        functionDeclaration,
+        arguments: args,
+        awaitPromise: true,
+        target: { context, sandbox },
+      },
+      timeout !== undefined ? { timeout } : undefined
+    );
     if (result.type === 'success') {
       return result.result;
     }
