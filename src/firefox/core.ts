@@ -368,7 +368,9 @@ export class FirefoxCore {
       const serviceBuilder = new firefox.ServiceBuilder(geckodriverPath);
       serviceBuilder.addArguments('--connect-existing', `--marionette-port=${port}`);
 
-      // Use minimal capabilities: only request webSocketUrl for BiDi.
+      // Use minimal capabilities: request webSocketUrl for BiDi, and set
+      // unhandledPromptBehavior to 'ignore' so Marionette/BiDi does not
+      // auto-dismiss alert/confirm/prompt dialogs while the user co-browses.
       // Deliberately avoid firefox.Options() here — its constructor sets
       // moz:firefoxOptions.prefs.remote.active-protocols = 1, which geckodriver
       // may apply to the running Firefox via Marionette. Changing that preference
@@ -376,6 +378,7 @@ export class FirefoxCore {
       // session in a locked state that blocks reconnection.
       const caps = new Capabilities();
       caps.set('webSocketUrl', true);
+      caps.set('unhandledPromptBehavior', 'ignore');
 
       // createSession() returns synchronously; the session is established async under the hood.
       // Passing geckodriverPath to ServiceBuilder prevents getBinaryPaths() from running,

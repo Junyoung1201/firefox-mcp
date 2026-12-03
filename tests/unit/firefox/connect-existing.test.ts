@@ -280,6 +280,7 @@ describe('FirefoxCore connect() BiDi endpoint check', () => {
       '--marionette-port=2828'
     );
     expect(mockCapabilitiesSet).toHaveBeenCalledWith('webSocketUrl', true);
+    expect(mockCapabilitiesSet).toHaveBeenCalledWith('unhandledPromptBehavior', 'ignore');
     expect(core.getFirefoxVersion()).toBe('142.0');
     expect(core.getCurrentContextId()).toBe('mock-context-id');
   });
